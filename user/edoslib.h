@@ -28,6 +28,7 @@ extern int console_putc(char c);
 extern int console_getc(void);
 
 extern int sleep(int ticks);
+extern int time(void);
 
 //=============================================================================
 // Utility functions

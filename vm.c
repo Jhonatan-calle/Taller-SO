@@ -2,10 +2,11 @@
 #include "klib.h"
 #include "kalloc.h"
 
+pte* kernel_pgtbl;
+
 // Build the kernel page table. Called from kernel_main().
 void init_vm(void)
 {
-    extern pte* kernel_pgtbl;
     kernel_pgtbl = (pte*) alloc_page(); // root node
     map_kernel_memory(kernel_pgtbl);
 }

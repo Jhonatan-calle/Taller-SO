@@ -1,0 +1,404 @@
+================================================================================
+                    EDOS - PROCESOS (08-process)
+           RESPUESTAS A LOS EJERCICIOS Y SALIDAS DE EDOS
+================================================================================
+
+================================================================================
+EJERCICIO 1: Boot EDOS y ver ejecución de init
+================================================================================
+
+Comando: make qemu
+
+Salida de EDOS:
+
+    Initializing kernel block allocator...
+    free pages=32758, free_list=8000a000, kend=8000a000, mem_end=88000000
+    mapping user code va=00000000 to pa=80030000
+    Running scheduler on CPU 0
+    EDOS init process: pid=1!
+    Init going to sleep for 4 ticks...
+    pid 1 going to sleep.
+    Task pid=1 awake.
+    init awake! Finishing...
+    Freeing task init resources...
+
+Explicación:
+1. kernel_main() en CPU 0 inicializa el page allocator (init_kalloc), la memoria
+   virtual (init_vm), y crea el proceso "init" (create_process("init")).
+2. Se llama a scheduler() que selecciona la tarea RUNNABLE (init) y mediante
+   context_switch cambia al contexto de init.
+3. init comienza en start_process() → return_to_user_mode() → u_trap_ret() → sret
+   que retorna a modo usuario en la entrada de init (start() en edoslib.c).
+4. start() llama a main() de init.c, que imprime el mensaje, duerme 4 ticks
+   (syscall sleep), y al despertar finaliza.
+5. Al retornar, start() llama a exit(main()), que marca la tarea como ZOMBIE.
+6. El scheduler libera los recursos (free_resources) al encontrar la tarea ZOMBIE.
+
+================================================================================
+EJERCICIO 2: Describir el funcionamiento del asignador de páginas físicas
+================================================================================
+
+Archivos: kalloc.h / kalloc.c
+
+El asignador de páginas físicas es un allocador por lista enlazada simple.
+
+Estructura:
+- Se define un struct link { struct link *next; } que se superpone al inicio
+  de cada página libre (la página misma contiene el puntero al siguiente).
+- free_list: puntero a la primera página libre.
+- free_pages: contador de páginas libres.
+
+Funcionamiento:
+
+1. init_kalloc():
+   - Recorre el rango de memoria desde __mem_end - PAGE_SIZE hacia atrás hasta
+     __kernel_end, en pasos de PAGE_SIZE (4KB).
+   - Cada página se "libera" llamando a free_page(), que la inserta al inicio
+     de free_list.
+   - Al finalizar, todas las páginas entre __kernel_end y __mem_end están en
+     la lista libre.
+
+2. alloc_page():
+   - Si free_list es NULL, no hay páginas libres → retorna 0.
+   - Toma el primer nodo de free_list, actualiza free_list a su next.
+   - Limpia la página con memset (la pone a cero).
+   - Retorna la dirección base de la página.
+
+3. free_page(pa):
+   - Verifica que la dirección esté alineada a página.
+   - Verifica que la dirección esté dentro del rango RAM válido
+     [__kernel_end, __mem_end].
+   - Inserta la página al inicio de free_list (operación O(1)).
+   - Incrementa free_pages.
+
+No hay compactación ni coalescing. Es un allocador muy simple tipo "bump
+allocator" pero con reutilización.
+
+================================================================================
+EJERCICIO 3: Diagrama del layout del espacio de direcciones lógicas del kernel
+================================================================================
+
+Según kernel.ld y map_kernel_memory() en arch.c, las regiones del kernel son:
+
+    Dirección Física   |   Mapping Lógico   |     Contenido
+    -------------------+--------------------+------------------------------
+    0x80000000         |   0x80000000       | Código kernel (.text.boot)
+    0x80001000         |   0x80001000       | .text (código del kernel)
+    ...                |   ...              | ...
+    __text_end         |   __text_end       | Fin de .text
+    ...                |   ...              | .rodata, .data, .bss
+    0x8000a000         |   0x8000a000       | __kernel_end (fin kernel)
+    ...                |   ...              | Páginas libres (heap)
+    0x88000000         |   0x88000000       | __mem_end (128MB)
+    -------------------+--------------------+------------------------------
+    0x02000000         |   0x02000000       | CLINT (timer)
+    0x10000000         |   0x10000000       | UART
+    0x0c000000         |   0x0c000000       | PLIC (interrupciones externas)
+    ...                |   ...              |
+    0x0c400000         |   0x0c400000       | Fin PLIC (4MB)
+
+El kernel usa mapeo 1:1 (dirección lógica = dirección física).
+
+La función map_kernel_memory() mapea 4 regiones:
+1. CLINT       (0x02000000, tamaño 0x1000)   → PAGE_R | PAGE_W
+2. UART        (0x10000000, tamaño 0x1000)   → PAGE_R | PAGE_W
+3. PLIC        (0x0c000000, tamaño 0x400000) → PAGE_R | PAGE_W
+4. RAM kernel  [__kernel_start, __kernel_end) → PAGE_R | PAGE_W | PAGE_X
+5. RAM libre   [__kernel_end,   __mem_end)    → PAGE_R | PAGE_W
+
+Esquema:
+
+    0x00000000 ┌──────────────────────────┐
+               │      (no usado)          │
+    0x02000000 ├──────────────────────────┤
+               │   CLINT (MMIO)           │
+    0x02001000 ├──────────────────────────┤
+               │      (no usado)          │
+    0x0c000000 ├──────────────────────────┤
+               │   PLIC (MMIO) 4MB        │
+    0x0c400000 ├──────────────────────────┤
+               │      (no usado)          │
+    0x10000000 ├──────────────────────────┤
+               │   UART (MMIO)            │
+    0x10001000 ├──────────────────────────┤
+               │      (no usado)          │
+    0x80000000 ├──────────────────────────┤
+               │   Código/datos kernel     │
+               │   (.text, .rodata,       │
+               │    .data, .bss, stacks)  │
+    0x8000a000 ├──────────────────────────┤
+               │   Páginas libres (heap)   │
+               │   (hasta __mem_end)       │
+    0x88000000 └──────────────────────────┘  __mem_end = 0x80000000 + 128MB
+
+================================================================================
+EJERCICIO 4: Pasos realizados por create_process()
+================================================================================
+
+Archivo: task.c, función create_process() (línea 424)
+
+create_process(path) realiza los siguientes pasos:
+
+1. create_task(path, start_process):
+   a. Busca un slot libre en la tabla tasks[] (state == UNUSED).
+   b. Adquiere el lock del slot, lo marca como CREATED.
+   c. Inicializa el contexto (ctx):
+      - ctx.ra = start_process (dirección de retorno al ser scheduleada)
+      - ctx.sp = task->kstack + PAGE_SIZE (tope del stack de kernel)
+   d. Asigna tid, pid=0, cpu_id=-1, killed=false.
+   e. Asigna la page table del kernel (kernel_pgtbl).
+   f. Copia el nombre de la tarea.
+
+2. Asigna pid: t->pid = ++last_pid.
+
+3. exec(task, path, args=0):
+   a. Aloca una nueva page table (new_pgtbl) y copia el mapeo del kernel.
+   b. load_program(new_pgtbl, path):
+      - Busca el archivo en el sistema de archivos embebido (efs).
+      - Para cada página del programa:
+        * alloc_page() para memoria física.
+        * memcpy() copia datos del programa.
+        * map_page() mapea en [0, program-size] con flags R|W|X|U.
+   c. Aloca y mapea la página de stack de usuario en PROC_MAX_VA - PAGE_SIZE.
+   d. setup_main_args(): configura argc/argv en el stack de usuario y
+      actualiza el trap frame (tf->sp, tf->pc=0).
+   e. Configura el contexto: task->ctx.sp = &task->trap_frame.
+   f. Si la tarea ya era un proceso, libera la memoria anterior.
+
+4. t->state = RUNNABLE (la tarea está lista para ser scheduleada).
+
+================================================================================
+EJERCICIO 5: Análisis de compilación y linkedición de programas de usuario
+================================================================================
+
+a) Linker script user.ld:
+
+   - ENTRY(start): el punto de entrada es la función start().
+   - . = 0: los programas se cargan en dirección virtual 0.
+   - Secciones: .text, .rodata, .data, .bss (alineadas a 4 bytes).
+   - KEEP(*(.text.start)): preserva la función start al inicio.
+
+b) Punto de entrada:
+
+   El punto de entrada es la dirección 0, que corresponde a la función
+   start() definida en edoslib.c. Esta función llama a exit(main()),
+   donde main() es la función implementada por el programador en init.c.
+
+c) Script mkefs.sh:
+
+   - Para cada archivo (programas .bin y datos):
+     * Usa xxd -i (o el reemplazo Python) para generar un array de
+       bytes unsigned char[] en C con el contenido binario.
+   - Con sed reemplaza "unsigned int" por "const unsigned int" para
+     las variables de longitud.
+   - Genera una tabla efs_files_table[] con:
+     * nombre del archivo
+     * tipo (EFS_FILE_PROGRAM o EFS_FILE_DATA)
+     * puntero al array de datos
+     * longitud
+   - El archivo generado (efsfiles.c) se mueve al directorio del kernel.
+
+Proceso de compilación (user/Makefile):
+   1. Compila edoslib.c → edoslib.o (biblioteca de usuario)
+   2. Compila usys.s → usys.o (stubs de syscalls en assembler)
+   3. Compila y linkea init: edoslib.o + usys.o + init.c
+      - Con -T user.ld, -e start, -nostartfiles
+   4. Genera init.bin con objcopy -O binary
+   5. Ejecuta mkefs.sh para generar efsfiles.c con todos los binarios
+
+================================================================================
+EJERCICIO 6: Pasos desde la primera scheduleada hasta ejecución del proceso
+================================================================================
+
+Cuando el scheduler selecciona una tarea por primera vez (state == RUNNABLE):
+
+1. Scheduler (task.c, scheduler()):
+   - Encuentra una tarea RUNNABLE en tasks[].
+   - Marca state = RUNNING, asigna cpu_id.
+   - Establece quantum: task->ticks = QUANTUM.
+   - context_switch(&cpu_state.ctx, &task->ctx):
+     * Guarda los registros callee-saved del scheduler en cpu_state.ctx.
+     * Restaura los registros de task->ctx.
+     * Retorna a la dirección en task->ctx.ra = start_process().
+
+2. start_process() (task.c):
+   - Se ejecuta en el contexto de la tarea (kernel stack).
+   - current_task() devuelve la tarea actual.
+   - release(&task->lock): libera el lock adquirido por el scheduler.
+   - return_to_user_mode() (trap.c):
+
+3. return_to_user_mode() (trap.c:72-101):
+   - disable_interrupts().
+   - set_u_trap_handler(): stvec ← u_trap (manejador de traps en user mode).
+   - set_kstack(): sscratch ← task->kstack + PAGE_SIZE.
+   - set_u_previous_mode(): sstatus.SPP=0 (user mode), SPIE=1.
+   - set_page_table(task->pgtbl): satp ← traducción de página del proceso.
+   - u_trap_ret(task_trap_frame_address(task)) (trap.s):
+
+4. u_trap_ret() (trap.s:152-192):
+   - sp ← a0 (puntero al trap frame).
+   - Restaura sepc ← tf->pc (0 = entry point).
+   - Restaura todos los registros desde el trap frame (ra, gp, t0-t6, a0-a7,
+     s0-s11, sp).
+   - sret: retorna a modo usuario en la dirección sepc (0), con sp
+     apuntando al stack de usuario configurado.
+
+5. El CPU comienza a ejecutar código de usuario en:
+   - pc = 0 (entry point = start() en edoslib.c)
+   - sp = tope del stack de usuario (con argv/argc configurados)
+   - Modo: Usuario (U-mode)
+
+Resumen:
+   scheduler() → context_switch() → start_process() → return_to_user_mode()
+   → u_trap_ret() → sret → start() → main()
+
+================================================================================
+EJERCICIO 7: Modificar init.c para generar un page fault
+================================================================================
+
+Modificación en user/init.c:
+    Se agregó la línea: int *p = (int *) 0xdeadbeef; *p = 42;
+    Esto intenta escribir en una dirección no mapeada (0xdeadbeef).
+
+Salida de EDOS:
+
+    Initializing kernel block allocator...
+    free pages=32758, free_list=8000a000, kend=8000a000, mem_end=88000000
+    mapping user code va=00000000 to pa=80030000
+    Running scheduler on CPU 0
+    EDOS init process: pid=1!
+    Init going to sleep for 4 ticks...
+    pid 1 going to sleep.
+    Task pid=1 awake.
+    init awake! Finishing...
+    Triggering page fault...
+    Task init in CPU 0 page fault. Killing task...
+    Freeing task init resources...
+
+Explicación:
+    - init imprime todo su flujo normal hasta "Triggering page fault...".
+    - Al ejecutar *p = 42 con p = 0xdeadbeef, la MMU detecta que la
+      dirección 0xdeadbeef no tiene una entrada PTE válida en la page table
+      del proceso.
+    - Se genera una excepción LOAD/STORE_PAGE_FAULT (scause = 0x0d/0x0f).
+    - user_trap() en trap.c captura la excepción (case LOAD_PAGE_FAULT
+      y STORE_PAGE_FAULT), imprime el mensaje y marca task->killed = true.
+    - Como task->killed es true, se llama a terminate() que marca la tarea
+      como ZOMBIE y cede la CPU al scheduler.
+    - El scheduler encuentra la tarea ZOMBIE y libera sus recursos.
+
+================================================================================
+EJERCICIO 8: Implementación de getpid() syscall
+================================================================================
+
+Recorrido completo de getpid() desde el programa usuario hasta su retorno:
+
+1. user/init.c llama a getpid() (declarado en edoslib.h como syscall).
+
+2. user/usys.s: la función getpid() carga a7=1 (SYS_GETPID) y ejecuta ecall.
+   - El número de syscall (1) se pasa en el registro a7.
+   - ecall genera una excepción de tipo SYSCALL (cause=8).
+
+3. La CPU cambia a modo supervisor (S-mode) y ejecuta u_trap (trap.s:91-140):
+   - Intercambia sp ↔ sscratch (pasa al kernel stack del proceso).
+   - Guarda todos los registros en el trap frame (en el kernel stack).
+   - Guarda tf->sp (user stack) y tf->pc (sepc).
+   - Llama a user_trap() (trap.c).
+
+4. user_trap() (trap.c:107-181):
+   - Detecta cause == SYSCALL.
+   - enable_interrupts().
+   - Llama a syscall(task) (syscall.c).
+
+5. syscall() (syscall.c:73-84):
+   - Obtiene el número de syscall de tf->a7 (n = 1).
+   - n < SYSCALLS (6) y syscalls_table[1] = sys_getpid.
+   - Llama a sys_getpid(task).
+
+6. sys_getpid() (syscall.c:16-19):
+   - Simplemente retorna task->pid (que es 1 para init).
+   - Esta función no necesita argumentos del trap frame.
+
+7. syscall_put_result(tf, result) guarda el valor de retorno en tf->a0.
+
+8. skip_trap_instruction() incrementa tf->pc en 4 (salta la instrucción ecall).
+
+9. return_to_user_mode() configura la CPU y llama a u_trap_ret() (trap.s:152):
+   - Restaura sepc, todos los registros, y sp desde el trap frame.
+   - sret: retorna a modo usuario.
+   - getpid() en usys.s ejecuta ret, devolviendo el PID al programa usuario.
+
+Flujo resumido:
+   init.c: getpid()
+   → usys.s: li a7, 1; ecall
+   → u_trap (hardware + trap.s)
+   → user_trap() case SYSCALL
+   → syscall() → syscalls_table[1] = sys_getpid
+   → sys_getpid() → return task->pid
+   → syscall_put_result(tf, pid)
+   → skip_trap_instruction()
+   → return_to_user_mode() → u_trap_ret() → sret
+   → init.c recibe el pid
+
+================================================================================
+EJERCICIO 9: Agregar syscall time() que retorna ticks desde boot
+================================================================================
+
+Modificaciones realizadas:
+
+a) kernel/syscall.h:
+   - Agregado: #define SYS_TIME 6
+   - Cambiado: #define SYSCALLS 7
+
+b) kernel/syscall.c:
+   - Agregada función sys_time():
+       int sys_time(struct task *task) {
+           return (int) get_ticks();
+       }
+   - Agregada al dispatch table: sys_time como séptimo elemento.
+
+c) user/usys.s:
+   - Agregado stub:
+       .global time
+       time:
+           li a7, 6
+           ecall
+           ret
+
+d) user/edoslib.h:
+   - Agregado: extern int time(void);
+
+e) user/init.c:
+   - Modificado para probar time():
+       int t;
+       t = time();
+       printf("Time after boot: %d ticks\n", t);
+       ...
+       t = time();
+       printf("Time after sleep: %d ticks\n", t);
+
+Salida de EDOS:
+
+    Initializing kernel block allocator...
+    free pages=32758, free_list=8000a000, kend=8000a000, mem_end=88000000
+    mapping user code va=00000000 to pa=80030000
+    Running scheduler on CPU 0
+    EDOS init process: pid=1!
+    Time after boot: 0 ticks
+    Init going to sleep for 4 ticks...
+    pid 1 going to sleep.
+    Task pid=1 awake.
+    Time after sleep: 4 ticks
+    init awake! Finishing...
+    Freeing task init resources...
+
+Explicación:
+    - get_ticks() (task.c:262-269) retorna el valor de la variable global
+      ticks, que es incrementada por inc_ticks() en cada timer interrupt.
+    - Al iniciar el proceso, ticks vale 0 (acaba de arrancar el sistema).
+    - init duerme 4 ticks usando sleep(4).
+    - Durante el sueño, se producen 4 timer interrupts que incrementan ticks
+      a 4 y despiertan a init.
+    - Al despertar, time() retorna 4, confirmando los ticks transcurridos.
+
+================================================================================

@@ -5,16 +5,19 @@ QEMU=qemu-system-riscv32
 # GNU-Linux
 # PREFIX = riscv64-linux-gnu-
 # for macos
-PREFIX = riscv64-unknown-elf-
+# PREFIX = riscv64-unknown-elf-
+# GNU-Linux
+PREFIX = riscv64-linux-gnu-
 
 CC = $(PREFIX)gcc
 OBJDUMP = $(PREFIX)objdump
 
 # Compiler flags for compiling to riscv32 architecture standalone program (no
 # runtime and standard library)
-CFLAGS = -O -Wall -Wextra -MD -mcmodel=medany -march=rv32ima -mabi=ilp32 \
+CFLAGS = -O -Wall -Wextra -MD -mcmodel=medany -march=rv32ima_zicsr -mabi=ilp32 \
          -ffreestanding -nostdlib -fno-common -fno-omit-frame-pointer \
-		 -fno-stack-protector -fno-pie -no-pie -nostartfiles -fmax-errors=1
+		 -fno-stack-protector -fno-pie -no-pie -nostartfiles -fmax-errors=1 \
+		 -std=gnu11
 
 # build userland programs and the kernel
 # 1. Build user programs

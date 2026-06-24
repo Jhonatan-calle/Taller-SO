@@ -53,6 +53,12 @@ int sys_sleep(struct task *task)
     return 0;
 }
 
+// time() - return ticks elapsed from boot
+int sys_time(struct task *task)
+{
+    return (int) get_ticks();
+}
+
 //=============================================================================
 // syscall dispatcher
 //=============================================================================
@@ -66,7 +72,8 @@ static syscall_f syscalls_table[SYSCALLS] = {
     sys_console_puts,
     sys_console_putc,
     sys_console_getc,
-    sys_sleep
+    sys_sleep,
+    sys_time
 };
 
 // Syscall dispatcher. Call the syscall and store result in trap frame

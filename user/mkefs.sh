@@ -9,9 +9,9 @@ do
     echo generating  "$f" ...
     if [ -e "$f.bin" ]
     then
-        xxd -i "$f.bin" >> "$tmp"
+        python3 ../xxd.py "$f.bin" >> "$tmp"
     else
-        xxd -i "$f" >> "$tmp"
+        python3 ../xxd.py "$f" >> "$tmp"
     fi
     echo '' >> "$tmp"
 done

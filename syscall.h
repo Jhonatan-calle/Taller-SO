@@ -6,5 +6,6 @@
 #define SYS_CONSOLE_PUTC        3
 #define SYS_CONSOLE_GETC        4
 #define SYS_SLEEP               5
+#define SYS_TIME                6
 
-#define SYSCALLS                6
+#define SYSCALLS                7

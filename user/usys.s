@@ -43,3 +43,10 @@ sleep:
     li a7, 5
     ecall
     ret
+
+# int time()
+.global time
+time:
+    li a7, 6
+    ecall
+    ret
